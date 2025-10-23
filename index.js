@@ -536,18 +536,31 @@ async function startServer() {
           return;
         }
 
+        // 1. Cria um registro de entrega preliminar no banco de dados
+        const deliveryRecord = await prisma.deliveryRecord.create({
+          data: {
+            mention: interaction.user.id,
+            itemId: item.id,
+            itemName: item.name,
+            quantity: 1, // Assumindo quantidade 1 por enquanto
+            messageSent: false, // Ainda não foi enviado para o canal de entregas
+            messageStatus: 102, // Status "Processing"
+          }
+        });
+
         // Cria um tópico privado (ticket)
         const thread = await interaction.channel.threads.create({
           name: `Compra de ${item.name} - ${interaction.user.username}`,
           autoArchiveDuration: 1440, // 24 horas
           type: ChannelType.PrivateThread, // Tópico privado
-          reason: `Ticket de compra para ${interaction.user.tag}`
+          reason: `Ticket de compra para ${interaction.user.tag} (Record ID: ${deliveryRecord.id})`
         });
 
         // Adiciona o usuário e o dono do bot ao tópico
         await thread.members.add(interaction.user.id);
         if (owner) await thread.members.add(owner.id);
 
+        // Mensagem de boas-vindas com o botão de fechar
         await thread.send({
           content: `Olá <@${interaction.user.id}> e <@${owner.id}>! Este é o seu ticket para a compra de **${item.emoji} ${item.name}**.\nPor favor, discutam os detalhes da transação aqui.`,
           components: [
@@ -575,8 +588,8 @@ async function startServer() {
                 type: 2, // Button
                 style: 3, // Success
                 label: 'Confirmar Entrega',
-                // Codificamos os dados necessários no custom_id
-                custom_id: `confirm_delivery_${item.id}_${interaction.user.id}`
+                // 2. Usa o ID numérico do registro de entrega no custom_id
+                custom_id: `confirm_delivery_${deliveryRecord.id}`
               }]
             }]
           });
@@ -596,11 +609,12 @@ async function startServer() {
         // Adia a resposta para evitar o erro "Unknown Interaction"
         await interaction.deferReply({ ephemeral: true });
 
-        const [, itemId, buyerId] = interaction.customId.split('_');
-        const item = await prisma.stockItem.findUnique({ where: { id: itemId } });
+        // 3. Obtém o ID do registro a partir do custom_id
+        const deliveryRecordId = parseInt(interaction.customId.split('_')[2], 10);
+        const deliveryRecord = await prisma.deliveryRecord.findUnique({ where: { id: deliveryRecordId } });
 
-        if (!item) {
-          return interaction.editReply({ content: 'Erro: Item não encontrado.' });
+        if (!deliveryRecord) {
+          return interaction.editReply({ content: 'Erro: Registro de entrega não encontrado. O ticket pode estar desatualizado.' });
         }
 
         // Desativa o botão para evitar cliques duplos
@@ -621,20 +635,20 @@ async function startServer() {
           const note = msg.content;
 
           // Usa a função de entrega existente, passando os dados coletados
-          await createDelivery(buyerId, itemId, 1, note, photoUrl, interaction.channelId);
+          await createDelivery(deliveryRecord.mention, deliveryRecord.itemId, deliveryRecord.quantity, note, photoUrl, interaction.channelId);
           await msg.reply('✅ Entrega registrada com sucesso no canal de entregas!');
           
           // Fecha o ticket após a confirmação
           await interaction.channel.send('Este ticket será fechado em 10 segundos.');
           setTimeout(() => {
             interaction.channel.setArchived(true, 'Entrega confirmada e ticket finalizado.');
-          }, 10000);
+          }, 10000); // 10 segundos
         });
 
         collector.on('end', async (collected, reason) => {
           if (reason === 'time') {
             // Se o tempo esgotar, ainda registra a entrega sem foto/nota
-            await createDelivery(buyerId, itemId, 1, 'Entrega confirmada pelo painel do ticket.', null, interaction.channelId);
+            await createDelivery(deliveryRecord.mention, deliveryRecord.itemId, deliveryRecord.quantity, 'Entrega confirmada pelo painel do ticket.', null, interaction.channelId);
             await interaction.followUp({ content: '⏳ Tempo esgotado. A entrega foi registrada sem foto ou nota.', ephemeral: true });
             
             // Fecha o ticket
